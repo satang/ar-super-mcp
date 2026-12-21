@@ -343,6 +343,106 @@ describe("plan de la lista", () => {
     assert.equal(wipes.plans[0]?.lines[0]?.product.name.includes("Toddler"), true);
   });
 
+  it("si la búsqueda dice concentrado, el Skip para diluir gana al del mismo precio", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "jabon liquido Skip concentrado 500 ml",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({
+                store: "coto",
+                name: "Jabón Líquido Blanco Supremo Skip 500ml",
+                price: 15251.99,
+                sizeFromName: size(0.5, "l"),
+              }),
+              product({
+                store: "coto",
+                name: "Jabón Líquido Para Diluir SKIP 500ml",
+                price: 15251.99,
+                sizeFromName: size(0.5, "l"),
+              }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-21T15:00:00.000Z"),
+    );
+    assert.equal(report.plans[0]?.lines[0]?.product.name.includes("Diluir"), true);
+    assert.equal(report.plans[0]?.lines[0]?.product.price, 15251.99);
+  });
+
+  it("si no hay Skip para diluir, el 500 ml sin concentrado sigue entrando", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "jabon liquido Skip concentrado 500 ml",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({
+                store: "coto",
+                name: "Jabón Líquido Blanco Supremo Skip 500ml",
+                price: 15251.99,
+                sizeFromName: size(0.5, "l"),
+              }),
+              product({
+                store: "coto",
+                name: "Jabón Líquido Concentrado SKIP Para Ciclo Corto Cuidado Activo Doypack 800 Ml",
+                price: 11286.99,
+                sizeFromName: size(0.8, "l"),
+              }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-21T15:00:00.000Z"),
+    );
+    assert.equal(report.plans[0]?.lines[0]?.product.name.includes("500ml"), true);
+    assert.equal(report.plans[0]?.lines[0]?.matchType, "query_tokens");
+  });
+
+  it("el polvo pédico entra aunque el nombre no diga para ni pies", () => {
+    const report = optimizeBasket(
+      [
+        {
+          query: "talco para pies Efficient",
+          quantity: 1,
+          results: [
+            result("coto", [
+              product({
+                store: "coto",
+                name: "Desodorante Para Pies Efficient Original Rexona 153 Ml",
+                price: 7040.99,
+                sizeFromName: size(0.153, "l"),
+              }),
+              product({
+                store: "coto",
+                name: "Desodorante Para Pies Rexona Efficient Original En Talco 200 G",
+                price: 263.99,
+                available: false,
+                sizeFromName: size(0.2, "kg"),
+              }),
+              product({
+                store: "coto",
+                name: "Polvo Pedico Efficient Original Rexona 200 Grm",
+                price: 6349.99,
+                sizeFromName: size(0.2, "kg"),
+              }),
+            ]),
+          ],
+        },
+      ],
+      [],
+      new Date("2026-12-21T15:00:00.000Z"),
+    );
+    assert.equal(report.plans[0]?.lines[0]?.product.name, "Polvo Pedico Efficient Original Rexona 200 Grm");
+    assert.equal(report.plans[0]?.missing.length, 0);
+  });
+
   it("un shampoo no elige el acondicionador", () => {
     const report = optimizeBasket(
       [

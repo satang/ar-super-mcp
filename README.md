@@ -227,7 +227,7 @@ El detalle está en [docs/CALLER.md](docs/CALLER.md). Corto:
 
 - `payment_promos` es una lista que manda quien llama. `examples/payment-promos.example.json` es un ejemplo inventado: no son promos vigentes y el servidor no las carga solo. `example: true` se repite en la respuesta.
 - `include_equivalents` agrega grupos por marca y palabras del nombre. `groups` sigue siendo el EAN exacto. `matchType` es `normalized_name` (0.9) o `same_product_different_size` (0.7).
-- `optimize_list` toma varios ítems y devuelve el total de una sola cadena y el de repartir. Si el ítem trae un tamaño, la línea es ese tamaño. Singular y plural cuentan igual; `talco` también es `polvo`. Un envase más barato por unidad queda en `alternatives` (`savingPerUnit`) y no entra en el total. La cantidad no se convierte. El mínimo de una promo no suma cadenas. Si la palabra no está en ningún nombre, `searchNote` dice que se publicó otra búsqueda.
+- `optimize_list` toma varios ítems y devuelve el total de una sola cadena y el de repartir. Si el ítem trae un tamaño, la línea es ese tamaño. Singular y plural cuentan igual; `talco` también es `polvo` y `pies` también es `pedico`. Si la búsqueda dice `concentrado`, entre el mismo tamaño gana un nombre con `concentrado` o `diluir`. Un envase más barato por unidad queda en `alternatives` (`savingPerUnit`) y no entra en el total. La cantidad no se convierte. El mínimo de una promo no suma cadenas. Si la palabra no está en ningún nombre disponible, o falta el tamaño pedido, `searchNote` dice que se publicó otra búsqueda.
 
 ## Limitaciones conocidas
 

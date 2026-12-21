@@ -479,4 +479,116 @@ describe("errores del sitio", () => {
     assert.equal(result.products[0]?.name, "Huevos Blancos 30u");
     assert.match(result.searchNote || "", /huevo/);
   });
+
+  it("si la unidad g va suelta, Carrefour reintenta con grs", async () => {
+    const queries: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/sessions")) {
+        return new Response(JSON.stringify({ segmentToken: "" }), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      const query = new URL(url).searchParams.get("query") || "";
+      queries.push(query);
+      const name = query.includes("250 grs")
+        ? "Café tostado molido La Virginia intenso 250 grs"
+        : "Café molido torrado intenso la Morenita 125 g.";
+      return new Response(
+        JSON.stringify({
+          products: [
+            {
+              productId: "1",
+              productName: name,
+              items: [
+                {
+                  itemId: "2",
+                  sellers: [{ sellerId: "1", commertialOffer: { Price: 4500, ListPrice: 4500, AvailableQuantity: 2, IsAvailable: true } }],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    const client = new PoliteClient({ fetchImpl, minIntervalMs: 0, cacheTtlMs: 0, timeoutMs: 1000 });
+    clearVtexSegmentCache();
+    const store = createVtexStore({ id: "carrefour", name: "Carrefour", baseUrl: "https://www.carrefour.com.ar", limitations: "" });
+    const result = await withHttpClient(client, () =>
+      store.search("cafe molido La Virginia Intenso 250 g", { postalCode: "1714", limit: 5 }),
+    );
+    assert.equal(queries[0], "cafe molido La Virginia Intenso 250 g");
+    assert.equal(queries.includes("cafe molido la virginia intenso 250 grs"), true);
+    assert.equal(result.products[0]?.name, "Café tostado molido La Virginia intenso 250 grs");
+    assert.equal(result.query, "cafe molido La Virginia Intenso 250 g");
+    assert.match(result.searchNote || "", /250 grs/);
+  });
+});
+
+function cotoHit(name: string, price: number, available: boolean): Record<string, unknown> {
+  return {
+    value: name,
+    data: {
+      id: name,
+      sku_id: name,
+      price: [{ store: "200", listPrice: price }],
+      store_availability: available ? ["200"] : [],
+    },
+  };
+}
+
+describe("búsqueda de Coto", () => {
+  it("si 1 L no trae el litro, suma la búsqueda con 1 lt", async () => {
+    const queries: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = decodeURIComponent(new URL(url).pathname);
+      const query = path.slice(path.lastIndexOf("/") + 1);
+      queries.push(query);
+      const results = query.includes("1 lt")
+        ? [cotoHit("PLUSBELLE Litro Shampoo Nutrición 1lt", 6029.99, true)]
+        : [cotoHit("PLUSBELLE Esencia Shampoo Control Frizz 970ml", 6929.99, true)];
+      return new Response(JSON.stringify({ response: { results } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const client = new PoliteClient({ fetchImpl, minIntervalMs: 0, cacheTtlMs: 0, timeoutMs: 1000 });
+    const { CotoStore } = await import("../stores/coto.js");
+    const store = new CotoStore();
+    const result = await withHttpClient(client, () => store.search("shampoo Plusbelle 1 L", { storeId: "200", limit: 5 }));
+    assert.equal(queries[0], "shampoo Plusbelle 1 L");
+    assert.equal(queries.includes("shampoo plusbelle 1 lt"), true);
+    assert.equal(result.products.some((product) => product.name.includes("1lt")), true);
+    assert.equal(result.products.some((product) => product.name.includes("970ml")), true);
+    assert.match(result.searchNote || "", /1 lt/);
+  });
+
+  it("si el talco de pies solo aparece sin stock, reintenta y publica el polvo pédico", async () => {
+    const queries: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = decodeURIComponent(new URL(url).pathname);
+      const query = path.slice(path.lastIndexOf("/") + 1);
+      queries.push(query);
+      const results =
+        query === "talco efficient"
+          ? [cotoHit("Polvo Pedico Efficient Original Rexona 200 Grm", 6349.99, true)]
+          : [
+              cotoHit("Desodorante Para Pies Efficient Original Rexona 153 Ml", 7040.99, true),
+              cotoHit("Desodorante Para Pies Rexona Efficient Original En Talco 200 G", 263.99, false),
+            ];
+      return new Response(JSON.stringify({ response: { results } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const client = new PoliteClient({ fetchImpl, minIntervalMs: 0, cacheTtlMs: 0, timeoutMs: 1000 });
+    const { CotoStore } = await import("../stores/coto.js");
+    const store = new CotoStore();
+    const result = await withHttpClient(client, () => store.search("talco para pies Efficient", { storeId: "200", limit: 5 }));
+    assert.equal(queries.includes("talco efficient"), true);
+    assert.equal(result.products[0]?.name, "Polvo Pedico Efficient Original Rexona 200 Grm");
+    assert.equal(result.query, "talco para pies Efficient");
+    assert.match(result.searchNote || "", /talco efficient/);
+  });
 });
