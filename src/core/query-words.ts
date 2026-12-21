@@ -1,4 +1,5 @@
 import { foldText } from "./equivalents.js";
+import { parseNameSize } from "./name-size.js";
 
 /**
  * Palabras de la búsqueda para el plan de la lista. No es un dato del sitio
@@ -22,9 +23,10 @@ export function stem(token: string): string {
 const SAME_STEM: string[][] = [
   ["talc", "polv"],
   ["shamp", "champ"],
+  ["pies", "pedic"],
 ];
 
-const OPTIONAL_STEM = new Set(["bebe", "concentr"]);
+const OPTIONAL_STEM = new Set(["bebe", "concentr", "para"]);
 
 const BLOCKS: Array<{ query: RegExp; name: RegExp }> = [
   { query: /\bhuev/, name: /\b(chocolate|kinder|pascua|ferrero|sorpresa|bombon|confite|rocher)\b/ },
@@ -35,7 +37,19 @@ const BLOCKS: Array<{ query: RegExp; name: RegExp }> = [
 const SYNONYM_WORD: Record<string, string> = {
   talco: "polvo",
   polvo: "talco",
+  pies: "pedico",
+  pedico: "pies",
 };
+
+const LOOSE_UNIT = /\b(\d+(?:[.,]\d+)?)\s+(g|gr|grs|kg|ml|l|lt|lts)\b/g;
+
+export interface FallbackProduct {
+  name: string;
+  available?: boolean;
+  sizeFromName?: { amount: number; unit: string } | null;
+  id?: string;
+  skuId?: string;
+}
 
 function sameStem(left: string, right: string): boolean {
   if (left === right) return true;
@@ -82,6 +96,31 @@ export function resultHitsQuery(query: string, products: Array<{ name: string }>
   return products.some((product) => passesQueryTokens(query, product.name) && !nameConflicts(query, product.name));
 }
 
+function usable(product: FallbackProduct): boolean {
+  return product.available !== false;
+}
+
+function availableHit(query: string, products: FallbackProduct[]): boolean {
+  return products.some(
+    (product) => usable(product) && passesQueryTokens(query, product.name) && !nameConflicts(query, product.name),
+  );
+}
+
+function sameAmount(left: number, right: number): boolean {
+  const scale = Math.max(Math.abs(left), Math.abs(right), 1e-9);
+  return Math.abs(left - right) / scale <= 0.02;
+}
+
+/** true si la búsqueda pide un tamaño y ningún producto disponible lo trae en el nombre. */
+export function sizeMissing(query: string, products: FallbackProduct[]): boolean {
+  const wanted = parseNameSize(query);
+  if (!wanted) return false;
+  return !products.some((product) => {
+    if (!usable(product) || !product.sizeFromName) return false;
+    return product.sizeFromName.unit === wanted.unit && sameAmount(wanted.amount, product.sizeFromName.amount);
+  });
+}
+
 function singularOf(token: string): string | null {
   if (token.length < 5 || !/[aeiou]s$/.test(token) || token.endsWith("ss")) return null;
   return token.slice(0, -1);
@@ -96,16 +135,42 @@ function replaceWord(query: string, from: string, to: string): string {
   return foldText(query).replace(new RegExp(`\\b${from}\\b`, "g"), to);
 }
 
-/** Singular, plural o talco/polvo. Como mucho tres, y ninguna es la búsqueda original. */
+function pushUnique(found: string[], folded: string, value: string): void {
+  const next = foldText(value);
+  if (!next || next === folded || found.includes(next)) return;
+  found.push(next);
+}
+
+/**
+ * El sitio a veces no encuentra el envase si la unidad va suelta ("250 g", "1 L").
+ * Reescribe a la grafía que el nombre suele usar, o deja solo el número.
+ */
+export function unitQueries(query: string): string[] {
+  const folded = foldText(query);
+  const found: string[] = [];
+  const add = (value: string) => pushUnique(found, folded, value);
+  add(folded.replace(/\b(\d+(?:[.,]\d+)?)\s+g\b/g, "$1 grs"));
+  add(folded.replace(/\b(\d+(?:[.,]\d+)?)\s+l\b/g, "$1 lt"));
+  add(folded.replace(/\b(\d+(?:[.,]\d+)?)l\b/g, "$1 lt"));
+  add(folded.replace(/\b(\d+(?:[.,]\d+)?)\s+l\b/g, "litro"));
+  add(folded.replace(LOOSE_UNIT, "$1"));
+  return found;
+}
+
+/** Unidad, sinónimo, pies/pedico, o singular y plural. Como mucho seis, y ninguna es la búsqueda original. */
 export function alternateQueries(query: string): string[] {
   const folded = foldText(query);
   const tokens = queryContentTokens(query);
   const found: string[] = [];
-  const add = (value: string) => {
-    const next = foldText(value);
-    if (!next || next === folded || found.includes(next)) return;
-    found.push(next);
-  };
+  const add = (value: string) => pushUnique(found, folded, value);
+  for (const next of unitQueries(query)) add(next);
+  for (const token of tokens) {
+    const alt = SYNONYM_WORD[token];
+    if (alt) add(replaceWord(folded, token, alt));
+  }
+  if (/\b(talco|polvo)\b/.test(folded) && /\b(para|pies)\b/.test(folded)) {
+    add(folded.replace(/\bpara\b/g, " ").replace(/\bpies\b/g, " "));
+  }
   for (const token of tokens) {
     const singular = singularOf(token);
     if (singular) add(replaceWord(folded, token, singular));
@@ -114,19 +179,55 @@ export function alternateQueries(query: string): string[] {
     const plural = pluralOf(token);
     if (plural) add(replaceWord(folded, token, plural));
   }
-  for (const token of tokens) {
-    const alt = SYNONYM_WORD[token];
-    if (alt) add(replaceWord(folded, token, alt));
-  }
-  return found.slice(0, 3);
+  return found.slice(0, 6);
 }
 
-export async function withQueryWordFallback<T extends { query: string; products: Array<{ name: string }>; note?: string; searchNote?: string }>(
-  query: string,
-  current: T,
-  again: (nextQuery: string) => Promise<T>,
-): Promise<T> {
-  if (resultHitsQuery(query, current.products)) return current;
+function productKey(product: FallbackProduct): string {
+  return product.skuId || product.id || product.name;
+}
+
+function mergeProducts<T extends FallbackProduct>(base: T[], extra: T[]): T[] {
+  const seen = new Set(base.map(productKey));
+  const merged = [...base];
+  for (const product of extra) {
+    const key = productKey(product);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(product);
+  }
+  return merged;
+}
+
+function withNote<T extends { note?: string; searchNote?: string }>(result: T, searchNote: string): T {
+  return {
+    ...result,
+    searchNote,
+    note: [result.note, searchNote].filter(Boolean).join(" "),
+  };
+}
+
+export async function withQueryWordFallback<
+  T extends { query: string; products: FallbackProduct[]; note?: string; searchNote?: string },
+>(query: string, current: T, again: (nextQuery: string) => Promise<T>): Promise<T> {
+  const wordHit = availableHit(query, current.products);
+  const missingSize = sizeMissing(query, current.products);
+  if (wordHit && !missingSize) return current;
+
+  if (wordHit && missingSize) {
+    for (const nextQuery of unitQueries(query)) {
+      let retry: T;
+      try {
+        retry = await again(nextQuery);
+      } catch {
+        continue;
+      }
+      if (sizeMissing(query, retry.products)) continue;
+      const searchNote = `La búsqueda «${query}» no trajo el tamaño pedido. Se suman resultados de «${nextQuery}».`;
+      return withNote({ ...current, products: mergeProducts(current.products, retry.products), query }, searchNote);
+    }
+    return current;
+  }
+
   for (const nextQuery of alternateQueries(query)) {
     let retry: T;
     try {
@@ -134,14 +235,12 @@ export async function withQueryWordFallback<T extends { query: string; products:
     } catch {
       continue;
     }
-    if (!resultHitsQuery(query, retry.products) && !resultHitsQuery(nextQuery, retry.products)) continue;
-    const searchNote = `La búsqueda «${query}» no trajo un nombre con esas palabras. Se publican resultados de «${nextQuery}».`;
-    return {
-      ...retry,
-      query,
-      searchNote,
-      note: [retry.note, searchNote].filter(Boolean).join(" "),
-    };
+    if (!availableHit(query, retry.products) && !availableHit(nextQuery, retry.products)) continue;
+    const reason = resultHitsQuery(query, current.products)
+      ? "no trajo un nombre disponible con esas palabras"
+      : "no trajo un nombre con esas palabras";
+    const searchNote = `La búsqueda «${query}» ${reason}. Se publican resultados de «${nextQuery}».`;
+    return withNote({ ...retry, query }, searchNote);
   }
   return current;
 }

@@ -1,3 +1,4 @@
+import { foldText } from "./equivalents.js";
 import { parseNameSize } from "./name-size.js";
 import { round2 } from "./money.js";
 import { nameConflicts, passesQueryTokens } from "./query-words.js";
@@ -75,6 +76,24 @@ function byShelf(left: Offer, right: Offer): number {
   return left.product.name.localeCompare(right.product.name) || left.store.localeCompare(right.store);
 }
 
+/** Si la búsqueda dice concentrado o pies, el nombre que lo dice gana al empate de tamaño. No cambia el precio. */
+function namePreference(query: string, name: string): number {
+  const foldedQuery = foldText(query);
+  const foldedName = foldText(name);
+  let score = 0;
+  if (/\bconcentr/.test(foldedQuery) && /\b(concentr\w*|diluir)\b/.test(foldedName)) score += 2;
+  if (/\bpies\b/.test(foldedQuery) && /\b(pies|pedico)\b/.test(foldedName)) score += 1;
+  return score;
+}
+
+function byPreferenceThenShelf(query: string): (left: Offer, right: Offer) => number {
+  return (left, right) => {
+    const preferred = namePreference(query, right.product.name) - namePreference(query, left.product.name);
+    if (preferred !== 0) return preferred;
+    return byShelf(left, right);
+  };
+}
+
 function unitPrice(product: Product): number | undefined {
   const value = product.derivedUnitPrice?.pricePerUnit;
   return value != null && Number.isFinite(value) ? value : undefined;
@@ -139,7 +158,7 @@ export function pickProduct(query: string, products: Offer[]): Candidate | null 
   } else if (strict.length) pool = strict;
   else pool = relaxed;
   if (!pool.length) return null;
-  const chosen = [...pool].sort(wanted ? byShelf : byUnitThenShelf)[0];
+  const chosen = [...pool].sort(wanted ? byPreferenceThenShelf(query) : byUnitThenShelf)[0];
   const sized = Boolean(wanted && chosen.product.sizeFromName?.unit === wanted.unit);
   return {
     product: chosen.product,
@@ -303,6 +322,6 @@ export function optimizeBasket(items: BasketItem[], rules: PaymentPromoRule[], o
   return {
     items: items.length,
     plans,
-    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si las palabras de la búsqueda están en el nombre. El singular y el plural se tratan igual, talco también es polvo, y bebe o concentrado no se exigen si el resto coincide. Un huevo de chocolate, una toallita de limpieza o un acondicionador no entran. Si el tamaño pedido está, se elige el más barato de ese tamaño. Si no se pidió tamaño, entre envases de la misma unidad gana el menor precio derivado. Otro envase más barato por unidad queda en alternatives y no entra en el total. Si ese tamaño no está, se elige la cantidad más cercana. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente.",
+    note: "Plan calculado por este servidor, no por el sitio. Una línea entra si las palabras de la búsqueda están en el nombre. El singular y el plural se tratan igual, talco también es polvo, pies también es pedico, y bebe, concentrado o para no se exigen si el resto coincide. Si la búsqueda dice concentrado, entre el mismo tamaño gana un nombre con concentrado o diluir. Un huevo de chocolate, una toallita de limpieza o un acondicionador no entran. Si el tamaño pedido está, se elige el más barato de ese tamaño. Si no se pidió tamaño, entre envases de la misma unidad gana el menor precio derivado. Otro envase más barato por unidad queda en alternatives y no entra en el total. Si ese tamaño no está, se elige la cantidad más cercana. La cantidad no se convierte. Un plan que cambia el tamaño no se recomienda si hay otro completo que lo mantiene. Las promos salen de las reglas que mandó quien llama. example true no es una promo vigente.",
   };
 }
